@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>強化學習 RL Agent — Q-learning</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b0f1a;color:#e8ecf6}
+header{padding:20px 16px 4px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,38px)}
+.sub{color:#9aa7c2;margin:6px 0 14px;line-height:1.6}main{max-width:1100px;margin:auto;padding:0 16px 24px;display:grid;gap:14px}
+.card{background:#131a2c;border:1px solid #263352;border-radius:16px;padding:16px}
+.grid{display:grid;gap:14px}@media(min-width:860px){.grid{grid-template-columns:1fr 1fr}}
+canvas{width:100%;height:auto;display:block;border-radius:12px;background:#0d1322}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+button,select{background:#1d2947;color:#e8ecf6;border:1px solid #34497a;border-radius:10px;padding:9px 14px;cursor:pointer;font-size:15px}
+button.on{background:#f5a623;color:#1a1200;font-weight:700}button.primary{background:#2fbf9b;color:#04231b;font-weight:700;border-color:#2fbf9b}
+input[type=range]{accent-color:#f5a623}label{color:#b9c4dd;font-size:14px;display:flex;gap:6px;align-items:center}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center;margin-top:10px}
+.stat{background:#0d1322;border-radius:12px;padding:10px 4px}.stat b{display:block;font-size:18px;color:#ffd166}.stat span{font-size:12px;color:#9aa7c2}
+.legend{font-size:13px;color:#9aa7c2;line-height:1.7}.val{color:#ffd166;font-weight:700}
+footer{max-width:1100px;margin:auto;padding:0 16px 32px;color:#7d8aa8;font-size:13px;line-height:1.7}h2{margin:0 0 10px;font-size:18px}
+</style></head><body>
+<header><h1>🤖 強化學習：Q-learning 代理</h1>
+<p class="sub">代理一開始什麼都不懂，靠試錯與獎勵學會走迷宮（GridWorld），甚至平衡倒立擺（CartPole）。看 Q 值熱圖與箭頭逐漸指向正確方向。</p></header>
+<main>
+<div class="row" id="envRow">
+<button data-env="grid" class="on">🧭 GridWorld 迷宮</button>
+<button data-env="cartpole">⚖️ CartPole 倒立擺</button></div>
+<div class="grid">
+<section class="card"><h2 id="envTitle">GridWorld</h2><canvas id="board" width="560" height="560"></canvas>
+<div class="stats">
+<div class="stat"><b id="stEp">0</b><span>Episode</span></div>
+<div class="stat"><b id="stEps">1.00</b><span>ε 探索率</span></div>
+<div class="stat"><b id="stReward">—</b><span>近 50 回平均獎勵</span></div>
+<div class="stat"><b id="stBest">—</b><span>最佳表現</span></div></div>
+<p class="legend" id="envLegend">🏁 終點 +10　🕳️ 陷阱 −10　每步 −0.1　撞牆 −0.5。格子底色＝該格最佳 Q 值，箭頭＝目前學到的最佳動作。</p></section>
+<div style="display:grid;gap:14px;align-content:start">
+<section class="card"><h2>訓練控制</h2>
+<div class="row"><button id="btnTrain" class="primary">⏩ 快速訓練 500 回</button>
+<button id="btnTrain10">訓練 50 回</button>
+<button id="btnWatch">👀 觀看代理行動</button>
+<button id="btnReset">↺ 重置 Q 表</button></div>
+<div class="row"><label>學習率 α <input id="rngAlpha" type="range" min="0.01" max="1" step="0.01" value="0.2"><span class="val" id="vAlpha">0.20</span></label>
+<label>折扣 γ <input id="rngGamma" type="range" min="0.5" max="0.999" step="0.001" value="0.95"><span class="val" id="vGamma">0.950</span></label></div>
+<div class="row"><label>ε 起始 <input id="rngEps" type="range" min="0" max="1" step="0.05" value="1"><span class="val" id="vEps">1.00</span></label>
+<label>ε 衰減/回 <input id="rngDecay" type="range" min="0.9" max="1" step="0.001" value="0.995"><span class="val" id="vDecay">0.995</span></label></div>
+<div class="row" id="mapRow"></div>
+<p class="legend">ε-greedy：以 ε 機率隨機探索，否則選 Q 值最高的動作；ε 隨訓練衰減，代理從亂走變成 exploitation。</p>
+</section>
+<section class="card"><h2>每回獎勵曲線</h2><canvas id="chart" width="520" height="230"></canvas>
+<p class="legend"><span style="color:#3ec6e0">— 每回獎勵</span>　<span style="color:#ffd166">— 50 回移動平均</span></p></section>
+</div></div>
+<section class="card"><h2>Q-learning 更新式</h2>
+<p class="legend" style="font-size:15px">Q(s,a) ← Q(s,a) + α · [ r + γ · max<sub>a′</sub> Q(s′,a′) − Q(s,a) ]</p>
+<p class="legend">括號內是 TD 誤差：實際拿到的獎勵加上下一格的估計價值，減去原本的估計。CartPole 的連續狀態（位置、速度、角度、角速度）先離散化成格子再查 Q 表，物理用標準倒立擺方程式積分。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育／資訊用途的互動示範，所有運算皆在本機瀏覽器執行、不上傳任何資料；結果僅供學習參考。</footer>
+<script>
+'use strict';
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+/* ================= GridWorld ================= */
+const MAPS={
+ '經典迷宮':['S....#..','.##..#.#','....#...','.#.###.#','.#..P..#','.#.##..#','...#..T.','.#....#.'],
+ '陷阱走廊':['S.......','.######.','........','.######.','..P..P..','.######.','........','.......T'],
+ '開闊平原':['S.......','........','...##...','...##...','........','..P..P..','........','.......T']
+};
+// note: T=goal, P=pit; ensure exactly one S/T by construction
+const ACTIONS=[{dr:-1,dc:0,arrow:'↑',name:'上'},{dr:1,dc:0,arrow:'↓',name:'下'},{dr:0,dc:-1,arrow:'←',name:'左'},{dr:0,dc:1,arrow:'→',name:'右'}];
+function parseMap(rows){
+ const R=rows.length,C=rows[0].length;let start=null,goal=null;const walls=new Set(),pits=new Set();
+ rows.forEach((row,r)=>{[...row].forEach((ch,c)=>{const k=r*C+c;
+  if(ch==='#')walls.add(k);else if(ch==='P')pits.add(k);
+  else if(ch==='S')start={r,c};else if(ch==='T')goal={r,c};});});
+ return{R,C,start,goal,walls,pits,rows};
+}
+function gridStep(map,pos,a){
+ const nr=pos.r+ACTIONS[a].dr,nc=pos.c+ACTIONS[a].dc;
+ if(nr<0||nr>=map.R||nc<0||nc>=map.C||map.walls.has(nr*map.C+nc))
+  return{next:{...pos},reward:-0.5,done:false,hitWall:true};
+ const next={r:nr,c:nc};
+ if(nr===map.goal.r&&nc===map.goal.c)return{next,reward:10,done:true,hitWall:false};
+ if(map.pits.has(nr*map.C+nc))return{next,reward:-10,done:true,hitWall:false};
+ return{next,reward:-0.1,done:false,hitWall:false};
+}
+/* ================= generic Q-learning ================= */
+function qUpdate(Q,s,a,r,s2,done,alpha,gamma){
+ const target=r+(done?0:gamma*Math.max(...Q[s2]));
+ Q[s][a]+=alpha*(target-Q[s][a]);return Q[s][a];
+}
+function chooseAction(Q,s,epsilon,rng){
+ if(rng()<epsilon)return Math.floor(rng()*Q[s].length);
+ let best=0;for(let a=1;a<Q[s].length;a++)if(Q[s][a]>Q[s][best])best=a;return best;
+}
+function makeQ(nStates,nActions){return Array.from({length:nStates},()=>new Array(nActions).fill(0));}
+/* ================= CartPole ================= */
+const CP={g:9.8,mc:1.0,mp:0.1,l:0.5,force:10,dt:0.02,xLim:2.4,thLim:12*Math.PI/180};
+function cartpoleStep(s,a){ // s=[x,xDot,theta,thetaDot], a=0 left 1 right
+ const[x,xd,th,thd]=s;const F=a?CP.force:-CP.force;
+ const sin=Math.sin(th),cos=Math.cos(th),M=CP.mc+CP.mp;
+ const temp=(F+CP.mp*CP.l*thd*thd*sin)/M;
+ const thAcc=(CP.g*sin-cos*temp)/(CP.l*(4/3-CP.mp*cos*cos/M));
+ const xAcc=temp-CP.mp*CP.l*thAcc*cos/M;
+ const ns=[x+CP.dt*xd,xd+CP.dt*xAcc,th+CP.dt*thd,thd+CP.dt*thAcc];
+ const done=Math.abs(ns[0])>CP.xLim||Math.abs(ns[2])>CP.thLim;
+ return{next:ns,reward:1,done};
+}
+const CP_BINS=[[ -2.4,2.4,6],[-3,3,6],[-0.21,0.21,12],[-3.5,3.5,12]];
+function discretize(s){
+ let idx=0,mult=1;
+ for(let i=0;i<4;i++){const[lo,hi,n]=CP_BINS[i];
+  let b=Math.floor((s[i]-lo)/(hi-lo)*n);b=Math.max(0,Math.min(n-1,b));
+  idx+=b*mult;mult*=n;}
+ return idx;
+}
+const CP_STATES=CP_BINS.reduce((p,b)=>p*b[2],1); // 6*6*12*12=5184
+/* ================= state ================= */
+const state={env:'grid',mapName:'經典迷宮',map:null,Q:null,episode:0,epsilon:1,epsStart:1,decay:0.995,
+ alpha:0.2,gamma:0.95,rewards:[],best:null,agent:null,cpState:null,seed:7,rng:mulberry32(7),watching:false};
+function reset(){
+ state.rng=mulberry32(state.seed);state.episode=0;state.rewards=[];state.best=null;
+ state.epsilon=state.epsStart;
+ if(state.env==='grid'){state.map=parseMap(MAPS[state.mapName]);
+  state.Q=makeQ(state.map.R*state.map.C,4);state.agent={...state.map.start};}
+ else{state.Q=makeQ(CP_STATES,2);state.cpState=[0,0,0.02,0];}
+ render();updateStats();
+}
+function trainGridEpisode(){
+ const map=state.map;let pos={...map.start},total=0;
+ for(let t=0;t<300;t++){const s=pos.r*map.C+pos.c;
+  const a=chooseAction(state.Q,s,state.epsilon,state.rng);
+  const{next,reward,done}=gridStep(map,pos,a);
+  qUpdate(state.Q,s,a,reward,next.r*map.C+next.c,done,state.alpha,state.gamma);
+  total+=reward;pos=next;if(done)break;}
+ return total;
+}
+function trainCartpoleEpisode(){
+ let s=[(state.rng()-0.5)*0.1,0,(state.rng()-0.5)*0.1,0],total=0;
+ for(let t=0;t<500;t++){const si=discretize(s);
+  const a=chooseAction(state.Q,si,state.epsilon,state.rng);
+  const{next,reward,done}=cartpoleStep(s,a);
+  qUpdate(state.Q,si,a,reward,discretize(next),done,state.alpha,state.gamma);
+  total+=reward;s=next;if(done)break;}
+ return total;
+}
+function trainEpisodes(n){
+ for(let i=0;i<n;i++){
+  const r=state.env==='grid'?trainGridEpisode():trainCartpoleEpisode();
+  state.rewards.push(r);state.episode++;
+  state.epsilon=Math.max(0.01,state.epsilon*state.decay);
+  if(state.best===null||r>state.best)state.best=r;
+ }
+ render();updateStats();return state.rewards.slice(-n);
+}
+/* greedy rollout (grid): path from start following argmax Q */
+function greedyPath(maxSteps){
+ const map=state.map;let pos={...map.start};const path=[{...pos}];let total=0,reached=false;
+ for(let t=0;t<(maxSteps||100);t++){const s=pos.r*map.C+pos.c;
+  const a=chooseAction(state.Q,s,0,state.rng);
+  const{next,reward,done}=gridStep(map,pos,a);total+=reward;pos=next;path.push({...pos});
+  if(done){reached=(pos.r===map.goal.r&&pos.c===map.goal.c);break;}}
+ return{path,total,reached,steps:path.length-1};
+}
+function greedyCartpole(maxSteps){
+ let s=[0,0,0.02,0];
+ for(let t=0;t<(maxSteps||500);t++){const a=chooseAction(state.Q,discretize(s),0,state.rng);
+  const{next,done}=cartpoleStep(s,a);s=next;if(done)return t+1;}
+ return maxSteps||500;
+}
+function movingAvg(arr,w){const out=[];let sum=0;
+ arr.forEach((v,i)=>{sum+=v;if(i>=w)sum-=arr[i-w];out.push(sum/Math.min(i+1,w));});return out;}
+/* ================= rendering ================= */
+const $=id=>document.getElementById(id);
+const _ctxCache={};function ctxOf(id){if(id in _ctxCache)return _ctxCache[id];const c=$(id);let ctx=null;try{ctx=c?c.getContext('2d'):null;}catch(e){ctx=null;}return _ctxCache[id]=ctx;}
+function updateStats(){
+ if($('stEp'))$('stEp').textContent=state.episode;
+ if($('stEps'))$('stEps').textContent=state.epsilon.toFixed(2);
+ const last=state.rewards.slice(-50);
+ if($('stReward'))$('stReward').textContent=last.length?(last.reduce((a,b)=>a+b,0)/last.length).toFixed(1):'—';
+ if($('stBest'))$('stBest').textContent=state.best===null?'—':state.best.toFixed(1);
+ drawChart();
+}
+function render(){if(state.env==='grid')drawGrid();else drawCartpole(state.cpState||[0,0,0,0]);}
+function drawGrid(agentPos){
+ const ctx=ctxOf('board');if(!ctx||!state.map)return;const c=$('board'),map=state.map;
+ const cw=c.width/map.C,ch=c.height/map.R;
+ let qMin=Infinity,qMax=-Infinity;
+ for(let s=0;s<state.Q.length;s++){const m=Math.max(...state.Q[s]);if(m<qMin)qMin=m;if(m>qMax)qMax=m;}
+ for(let r=0;r<map.R;r++)for(let col=0;col<map.C;col++){
+  const k=r*map.C+col,x=col*cw,y=r*ch;
+  if(map.walls.has(k)){ctx.fillStyle='#3a4767';ctx.fillRect(x,y,cw,ch);continue;}
+  const q=Math.max(...state.Q[k]);const t=qMax>qMin?(q-qMin)/(qMax-qMin):0.5;
+  ctx.fillStyle=`rgba(${Math.round(30+t*220)},${Math.round(60+t*140)},${Math.round(120-t*60)},${0.25+t*0.65})`;
+  ctx.fillRect(x,y,cw,ch);
+  ctx.strokeStyle='rgba(255,255,255,.08)';ctx.strokeRect(x,y,cw,ch);
+  ctx.textAlign='center';
+  if(r===map.goal.r&&col===map.goal.c){ctx.font=`${cw*0.55}px system-ui`;ctx.fillText('🏁',x+cw/2,y+ch*0.68);}
+  else if(map.pits.has(k)){ctx.font=`${cw*0.5}px system-ui`;ctx.fillText('🕳️',x+cw/2,y+ch*0.66);}
+  else{const a=chooseAction(state.Q,k,0,Math.random);
+   ctx.fillStyle='rgba(255,255,255,.9)';ctx.font=`bold ${cw*0.42}px system-ui`;
+   ctx.fillText(ACTIONS[a].arrow,x+cw/2,y+ch*0.62);
+   ctx.fillStyle='rgba(255,255,255,.55)';ctx.font=`${cw*0.2}px system-ui`;
+   ctx.fillText(q.toFixed(1),x+cw/2,y+ch*0.88);}
+ }
+ const p=agentPos||state.agent||map.start;
+ ctx.beginPath();ctx.arc(p.c*cw+cw/2,p.r*ch+ch/2,cw*0.3,0,7);
+ ctx.fillStyle='#ffd166';ctx.fill();ctx.lineWidth=3;ctx.strokeStyle='#1a1200';ctx.stroke();
+ ctx.font=`${cw*0.4}px system-ui`;ctx.textAlign='center';ctx.fillText('🤖',p.c*cw+cw/2,p.r*ch+ch*0.64);
+ ctx.textAlign='left';
+}
+function drawCartpole(s){
+ const ctx=ctxOf('board');if(!ctx)return;const c=$('board'),W=c.width,H=c.height;
+ ctx.clearRect(0,0,W,H);const groundY=H*0.72,scale=W/5.6,cx=W/2+s[0]*scale;
+ ctx.strokeStyle='#5b6b8c';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(20,groundY+26);ctx.lineTo(W-20,groundY+26);ctx.stroke();
+ ctx.strokeStyle='rgba(255,100,100,.5)';ctx.setLineDash([6,6]);
+ [-CP.xLim,CP.xLim].forEach(x=>{ctx.beginPath();ctx.moveTo(W/2+x*scale,groundY-160);ctx.lineTo(W/2+x*scale,groundY+26);ctx.stroke();});
+ ctx.setLineDash([]);
+ ctx.fillStyle='#2fbf9b';ctx.fillRect(cx-42,groundY-14,84,28);
+ ctx.fillStyle='#e8ecf6';[-26,26].forEach(dx=>{ctx.beginPath();ctx.arc(cx+dx,groundY+20,9,0,7);ctx.fill();});
+ const len=170,tx=cx+Math.sin(s[2])*len,ty=groundY-14-Math.cos(s[2])*len;
+ ctx.strokeStyle='#ffd166';ctx.lineWidth=7;ctx.lineCap='round';
+ ctx.beginPath();ctx.moveTo(cx,groundY-14);ctx.lineTo(tx,ty);ctx.stroke();
+ ctx.beginPath();ctx.arc(tx,ty,13,0,7);ctx.fillStyle='#ff9f43';ctx.fill();
+ ctx.fillStyle='#9aa7c2';ctx.font='15px system-ui';
+ ctx.fillText(`x=${s[0].toFixed(2)}  θ=${(s[2]*180/Math.PI).toFixed(1)}°`,18,30);
+}
+function drawChart(){const ctx=ctxOf('chart');if(!ctx)return;const c=$('chart'),W=c.width,H=c.height,pad=36;
+ ctx.clearRect(0,0,W,H);ctx.strokeStyle='#263352';ctx.strokeRect(pad,8,W-pad-8,H-pad-8);
+ const r=state.rewards;if(r.length<2)return;
+ const lo=Math.min(...r,0),hi=Math.max(...r,1);
+ const X=i=>pad+(W-pad-8)*i/(r.length-1),Y=v=>8+(H-pad-8)*(1-(v-lo)/(hi-lo));
+ ctx.strokeStyle='rgba(255,255,255,.25)';ctx.beginPath();ctx.moveTo(pad,Y(0));ctx.lineTo(W-8,Y(0));ctx.stroke();
+ const line=(arr,color,w)=>{ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=w;
+  arr.forEach((v,i)=>i?ctx.lineTo(X(i),Y(v)):ctx.moveTo(X(i),Y(v)));ctx.stroke();};
+ line(r,'rgba(62,198,224,.55)',1);line(movingAvg(r,50),'#ffd166',2.5);
+ ctx.fillStyle='#9aa7c2';ctx.font='12px system-ui';
+ ctx.fillText(hi.toFixed(0),6,18);ctx.fillText(lo.toFixed(0),6,H-pad+4);
+}
+/* watch greedy agent */
+let watchTimer=null;
+function watch(){
+ if(watchTimer){clearInterval(watchTimer);watchTimer=null;state.watching=false;render();return;}
+ state.watching=true;
+ if(state.env==='grid'){const{path}=greedyPath(100);let i=0;
+  watchTimer=setInterval(()=>{drawGrid(path[Math.min(i,path.length-1)]);i++;
+   if(i>path.length+4){clearInterval(watchTimer);watchTimer=null;state.watching=false;render();}},260);}
+ else{let s=[0,0,0.02,0],t=0;
+  watchTimer=setInterval(()=>{for(let k=0;k<2;k++){const a=chooseAction(state.Q,discretize(s),0,state.rng);
+    const r=cartpoleStep(s,a);s=r.next;t++;if(r.done||t>=500){clearInterval(watchTimer);watchTimer=null;state.watching=false;break;}}
+   state.cpState=s;drawCartpole(s);},33);}
+}
+function setEnv(env){if(env!=='grid'&&env!=='cartpole')return false;state.env=env;
+ document.querySelectorAll('#envRow button').forEach(b=>b.classList.toggle('on',b.dataset.env===env));
+ if($('envTitle'))$('envTitle').textContent=env==='grid'?'GridWorld 迷宮':'CartPole 倒立擺';
+ if($('envLegend'))$('envLegend').textContent=env==='grid'
+  ?'🏁 終點 +10　🕳️ 陷阱 −10　每步 −0.1　撞牆 −0.5。格子底色＝該格最佳 Q 值，箭頭＝目前學到的最佳動作。'
+  :'每撐住一步 +1；小車超出 ±2.4 或桿子傾斜超過 12° 就結束。狀態離散化後查 Q 表。';
+ if($('mapRow'))$('mapRow').style.display=env==='grid'?'flex':'none';
+ // cartpole needs slower epsilon decay + higher alpha defaults hint
+ reset();return true;}
+function init(){
+ document.querySelectorAll('#envRow button').forEach(b=>b.addEventListener('click',()=>setEnv(b.dataset.env)));
+ const mr=$('mapRow');
+ Object.keys(MAPS).forEach(name=>{const b=document.createElement('button');b.textContent=name;b.dataset.m=name;
+  if(name===state.mapName)b.classList.add('on');
+  b.addEventListener('click',()=>{state.mapName=name;
+   mr.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));reset();});
+  mr.appendChild(b);});
+ $('btnTrain').addEventListener('click',()=>trainEpisodes(500));
+ $('btnTrain10').addEventListener('click',()=>trainEpisodes(50));
+ $('btnWatch').addEventListener('click',watch);
+ $('btnReset').addEventListener('click',()=>{state.seed=(state.seed*1103515245+12345)%100000;reset();});
+ const bind=(id,vid,key,fmt)=>$(id).addEventListener('input',e=>{state[key]=+e.target.value;$(vid).textContent=fmt(state[key]);
+  if(key==='epsStart')state.epsilon=state.epsStart;});
+ bind('rngAlpha','vAlpha','alpha',v=>v.toFixed(2));
+ bind('rngGamma','vGamma','gamma',v=>v.toFixed(3));
+ bind('rngEps','vEps','epsStart',v=>v.toFixed(2));
+ bind('rngDecay','vDecay','decay',v=>v.toFixed(3));
+ reset();
+}
+init(); // script is at end of body: DOM above is parsed
+window.__app={state,MAPS,ACTIONS,parseMap,gridStep,qUpdate,chooseAction,makeQ,cartpoleStep,discretize,CP_STATES,
+ reset,trainEpisodes,greedyPath,greedyCartpole,movingAvg,setEnv,watch,mulberry32};
+</script></body></html>
